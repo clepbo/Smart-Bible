@@ -1,3 +1,3 @@
-"""Smart Bible: natural-language scripture search that drives BibleShow."""
+"""Smart Bible: natural-language scripture search and Bible projection."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

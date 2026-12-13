@@ -25,6 +25,27 @@ def self_test(report_path: str) -> int:
         top = [r.ref.display() for r in engine.search(query)[:5]]
         report["queries"][query] = top
         ok = ok and expected in top
+    # Built-in presenter: put a verse up, step, and render it to an image.
+    try:
+        from PySide6.QtGui import QGuiApplication
+
+        from smartbible.presenter import Presenter
+        from smartbible.reference import parse
+        from smartbible.render import render_image
+        from smartbible.themes import builtin_themes
+
+        app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+        presenter = Presenter(engine.library, ["KJV"])
+        presenter.show(parse("1 cor 13:4-7"))
+        presenter.step(1)
+        image = render_image(presenter.live, builtin_themes()[1], 640, 360)
+        report["presenter"] = presenter.live.ref.display()
+        presenter_ok = report["presenter"] == "1 Corinthians 13:5" and not image.isNull()
+        del app
+    except Exception as exc:  # report, don't crash
+        report["presenter"] = f"error: {exc}"
+        presenter_ok = False
+    ok = ok and presenter_ok
     report["ok"] = ok
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)

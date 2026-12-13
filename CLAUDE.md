@@ -1,4 +1,4 @@
-# Project: Smart Scripture Search & Projection (companion to BibleShow)
+# Project: Smart Scripture Search & Projection (standalone, can also drive BibleShow)
 
 ## Goal
 Build a tool that lets a church media operator type a natural-language query
@@ -51,9 +51,27 @@ and get the accurate scripture reference + text, then project it in one click, l
 - `smartbible/bibleshow.py`: keyboard driver via pywinauto. BibleShow keys (from its manual): F5 focus
   reference box, Enter view, Ctrl+Shift+F10 show, Ctrl+Shift+F8 hide, Ctrl+Shift+Down/Up next/prev.
 - `smartbible/ui.py`: main window. `smartbible_app.py --self-test out.json` is the headless CI check.
+
+## Built-in presenter (v0.2, standalone mode C)
+The user asked to recreate BibleShow's functionality inside Smart Bible. Built clean-room from
+BibleShow's published manual (feature list only). BibleShow's licence forbids reverse engineering,
+and its themes, pictures and Bible modules are copyrighted, so none of its code, assets or text
+is used. Only its plain-text list files (.prg/.vls/.pls) can be imported, for migration.
+- `presenter.py` (Qt-free): selected vs live slide, verses per slide, step across chapters, freeze, parallel versions.
+- `lists.py`: program / auto-play lists (JSON `.sbprogram` / `.sbautoplay`, BibleShow .prg/.vls import), auto-play timing.
+- `wordsearch.py`: exact search with `? * <abc abc>` wildcards, book range, accent folding.
+- `themes.py`: Theme dataclass (percent boxes, 1080p sizes), 10 built-ins, ThemeStore in %APPDATA%\SmartBible\themes.
+- `render.py`: QPainter slide renderer (shrink-to-fit, outline, shadow, parallel stacked/columns).
+- `display.py`: projector/stage windows (cross-fade), monitor widget, Windows global hotkeys (RegisterHotKey).
+- `dataout.py`: data.xml / reference.txt / text.txt (+ image.png from the UI) for vMix/OBS.
+- `ui_panels.py`: word search, browse, list panels, theme editor. `tests/test_ui.py` drives the window offscreen.
+- Output setting: `display` (default), `bibleshow` (old driver), `clipboard`.
+- Not done yet: NDI output, video backgrounds, multiple app instances, words-of-Christ styling.
 - Quality: `python scripts/eval_search.py` (tests/eval_queries.py). Keep top-5 at 100% when changing ranking.
 
 ## Not verified yet / next ideas
 - The BibleShow driver has not been tried against a real BibleShow install (built from its manual).
   The Settings "Test with John 3:16" button exists for on-site calibration.
-- Ideas: global hotkey to bring Smart Bible to front, service history/playlist, direct NDI/OBS output.
+- The presenter's projector windows, fades and global hotkeys have only been tested headless
+  (offscreen Qt on Linux); check them on the church PC with a real second screen.
+- Ideas: NDI output, video backgrounds, words-of-Christ styling.

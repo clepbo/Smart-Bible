@@ -9,6 +9,7 @@ from .ai import DEFAULT_MODEL
 from .bibleshow import BibleShowSettings
 from .engine import user_dir
 
+OUTPUT_DISPLAY = "display"  # Smart Bible's own projector window
 OUTPUT_BIBLESHOW = "bibleshow"
 OUTPUT_CLIPBOARD = "clipboard"
 
@@ -16,7 +17,27 @@ OUTPUT_CLIPBOARD = "clipboard"
 @dataclass
 class Settings:
     translation: str = "KJV"
-    output: str = OUTPUT_BIBLESHOW
+    output: str = OUTPUT_DISPLAY
+    # Projection (built-in display)
+    display_screen: int = -1  # -1 = the last screen when there are two or more
+    stage_enabled: bool = False
+    stage_screen: int = -1
+    theme: str = "Midnight Gradient"
+    stage_theme: str = "Stage Monitor"
+    parallel: list[str] = field(default_factory=list)  # extra versions shown with the main one
+    verses_per_slide: int = 1
+    transition_ms: int = 300
+    show_version_label: bool = True
+    hidden_shows_background: bool = True
+    global_hotkeys: bool = True
+    # Data output for vMix/OBS
+    data_output: bool = False
+    data_folder: str = ""
+    data_png: bool = True
+    # Auto-play
+    autoplay_base: float = 4.0
+    autoplay_per_word: float = 0.35
+    autoplay_loop: bool = False
     ai_enabled: bool = True
     api_key: str = ""
     ai_model: str = DEFAULT_MODEL
