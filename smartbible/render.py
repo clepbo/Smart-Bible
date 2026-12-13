@@ -1,12 +1,15 @@
-"""Draw a slide with a theme onto any QPainter (projector, monitor, PNG).
+"""Draw a slide with a theme onto any QPainter (projector, monitor, PNG, NDI).
 
 Sizes in a theme are given for 1080p and scaled to the target height, so the
-monitor thumbnail looks exactly like the projector.
+monitor thumbnail looks exactly like the projector. Text is laid out word by
+word so that words of Christ and highlighted words can have their own style.
 """
 
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import dataclass
 from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -20,23 +23,21 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QRadialGradient,
 )
 
+from .bible import WOC_CLOSE, WOC_OPEN
 from .presenter import Slide, SlidePart
-from .themes import BG_GRADIENT, BG_PICTURE, BG_TRANSPARENT, REF_HIDDEN, Box, Theme
+from .themes import BG_ANIMATION, BG_GRADIENT, BG_PICTURE, BG_TRANSPARENT, BG_VIDEO, REF_HIDDEN, Box, TextStyle, Theme
 
 BASE_HEIGHT = 1080.0
+PT_TO_PX = 1.33
 
 
 def qcolor(value: str) -> QColor:
     """#RRGGBB or #AARRGGBB."""
     c = QColor(value)
     return c if c.isValid() else QColor("#ffffff")
-
-
-@lru_cache(maxsize=8)
-def _picture(path: str) -> QImage:
-    return QImage(path)
 
 
 def box_rect(box: Box, w: float, h: float) -> QRectF:
@@ -46,7 +47,93 @@ def box_rect(box: Box, w: float, h: float) -> QRectF:
 # ---------------------------------------------------------------- background
 
 
-def draw_background(p: QPainter, rect: QRectF, theme: Theme) -> None:
+def _adjust_key(t: Theme) -> tuple:
+    return (t.enh_brightness, t.enh_contrast, t.enh_saturation, t.enh_gamma, t.enh_red, t.enh_green, t.enh_blue, t.eff_blur)
+
+
+def needs_adjust(t: Theme) -> bool:
+    return any(_adjust_key(t))
+
+
+def adjust_image(img: QImage, t: Theme) -> QImage:
+    """Brightness/contrast/saturation/gamma/RGB and blur, each -10…10 (0 = unchanged)."""
+    if not needs_adjust(t) or img.isNull():
+        return img
+    import numpy as np
+
+    img = img.convertToFormat(QImage.Format_RGBA8888)
+    w, h = img.width(), img.height()
+    arr = np.frombuffer(img.constBits(), dtype=np.uint8).reshape(h, img.bytesPerLine())[:, : w * 4].reshape(h, w, 4)
+    rgb = arr[..., :3].astype(np.float32) / 255.0
+    if t.enh_gamma:
+        rgb = np.power(rgb, 1.0 / (1.0 + t.enh_gamma / 10.0 * (0.9 if t.enh_gamma < 0 else 1.5)))
+    if t.enh_contrast:
+        rgb = (rgb - 0.5) * (1.0 + t.enh_contrast / 10.0) + 0.5
+    if t.enh_brightness:
+        rgb = rgb + t.enh_brightness / 20.0
+    if t.enh_saturation:
+        grey = rgb.mean(axis=2, keepdims=True)
+        rgb = grey + (rgb - grey) * (1.0 + t.enh_saturation / 10.0)
+    for i, v in enumerate((t.enh_red, t.enh_green, t.enh_blue)):
+        if v:
+            rgb[..., i] = rgb[..., i] + v / 20.0
+    out = np.empty((h, w, 4), dtype=np.uint8)
+    out[..., :3] = np.clip(rgb * 255.0, 0, 255).astype(np.uint8)
+    out[..., 3] = arr[..., 3]
+    result = QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+    if t.eff_blur > 0:
+        factor = 1 + t.eff_blur * 2.5
+        small = result.scaled(max(1, int(w / factor)), max(1, int(h / factor)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        result = small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return result
+
+
+_ADJUST_FIELDS = ("enh_brightness", "enh_contrast", "enh_saturation", "enh_gamma", "enh_red", "enh_green", "enh_blue", "eff_blur")
+
+
+@lru_cache(maxsize=8)
+def _picture(path: str, adjust: tuple) -> QImage:
+    img = QImage(path)
+    if img.isNull() or not any(adjust):
+        return img
+    return adjust_image(img, Theme(**dict(zip(_ADJUST_FIELDS, adjust))))
+
+
+def picture_for(theme: Theme) -> QImage:
+    return _picture(theme.bg_picture, _adjust_key(theme))
+
+
+def draw_cover(p: QPainter, rect: QRectF, img: QImage) -> None:
+    """Fill the rect with the image, cropping the overflow, keeping proportions."""
+    scale = max(rect.width() / img.width(), rect.height() / img.height())
+    sw, sh = rect.width() / scale, rect.height() / scale
+    src = QRectF((img.width() - sw) / 2, (img.height() - sh) / 2, sw, sh)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawImage(rect, img, src)
+
+
+def animation_gradient(rect: QRectF, colors: list[str], t: float, speed: float) -> QLinearGradient:
+    """Slowly rotating, drifting gradient; ``t`` in seconds."""
+    a = t * 0.05 * max(0.1, speed)
+    cx, cy = rect.center().x(), rect.center().y()
+    r = math.hypot(rect.width(), rect.height()) / 2
+    g = QLinearGradient(QPointF(cx - math.cos(a) * r, cy - math.sin(a) * r), QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r))
+    cols = colors or ["#000000"]
+    n = len(cols)
+    shift = (t * 0.02 * speed) % 1.0
+    for i, c in enumerate(cols + cols[:1]):
+        g.setColorAt(min(1.0, max(0.0, (i / n + shift) % 1.0001)), qcolor(c))
+    return g
+
+
+def draw_background(p: QPainter, rect: QRectF, theme: Theme, t: float = 0.0, video_frame: QImage | None = None) -> None:
+    scale = rect.height() / BASE_HEIGHT
+    p.save()
+    if theme.eff_transparency > 0:
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(rect, Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setOpacity(max(0.0, 1.0 - theme.eff_transparency / 10.0))
     if theme.background == BG_TRANSPARENT:
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(rect, Qt.transparent)
@@ -59,152 +146,314 @@ def draw_background(p: QPainter, rect: QRectF, theme: Theme) -> None:
         g.setColorAt(0, qcolor(theme.bg_color))
         g.setColorAt(1, qcolor(theme.bg_color2))
         p.fillRect(rect, QBrush(g))
+    elif theme.background == BG_ANIMATION:
+        p.fillRect(rect, QBrush(animation_gradient(rect, theme.animation_colors, t, theme.animation_speed)))
     elif theme.background == BG_PICTURE and theme.bg_picture:
-        img = _picture(theme.bg_picture)
+        img = picture_for(theme)
         if img.isNull():
             p.fillRect(rect, qcolor(theme.bg_color))
         else:
-            # Cover: fill the slide, crop the overflow, keep proportions.
-            scale = max(rect.width() / img.width(), rect.height() / img.height())
-            sw, sh = rect.width() / scale, rect.height() / scale
-            src = QRectF((img.width() - sw) / 2, (img.height() - sh) / 2, sw, sh)
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.drawImage(rect, img, src)
-        if theme.bg_dim:
-            p.fillRect(rect, QColor(0, 0, 0, int(255 * min(90, theme.bg_dim) / 100)))
+            draw_cover(p, rect, img)
+    elif theme.background == BG_VIDEO:
+        if video_frame is not None and not video_frame.isNull():
+            draw_cover(p, rect, adjust_image(video_frame, theme) if needs_adjust(theme) else video_frame)
+        else:
+            p.fillRect(rect, qcolor(theme.bg_color))
     else:
         p.fillRect(rect, qcolor(theme.bg_color))
+    if theme.bg_dim and theme.background in (BG_PICTURE, BG_VIDEO, BG_ANIMATION):
+        p.fillRect(rect, QColor(0, 0, 0, int(255 * min(90, theme.bg_dim) / 100)))
+    if theme.eff_vignette > 0:
+        g = QRadialGradient(rect.center(), math.hypot(rect.width(), rect.height()) / 2)
+        g.setColorAt(0.45, QColor(0, 0, 0, 0))
+        g.setColorAt(1.0, QColor(0, 0, 0, int(min(255, theme.eff_vignette * 25))))
+        p.fillRect(rect, QBrush(g))
+    p.setOpacity(1.0)
     if theme.band:
         r = box_rect(theme.band_box, rect.width(), rect.height()).translated(rect.topLeft())
         p.setPen(Qt.NoPen)
         p.setBrush(qcolor(theme.band_color))
-        radius = theme.band_radius * rect.height() / BASE_HEIGHT
+        radius = theme.band_radius * scale
         p.drawRoundedRect(r, radius, radius)
+    if theme.border_thickness > 0:
+        bw = theme.border_thickness * scale
+        pen = QPen(qcolor(theme.border_color), bw)
+        pen.setJoinStyle(Qt.MiterJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        radius = theme.border_radius * scale
+        p.setRenderHint(QPainter.Antialiasing)
+        p.drawRoundedRect(rect.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2), radius, radius)
+    p.restore()
 
 
-# ---------------------------------------------------------------- text
+# ---------------------------------------------------------------- fonts
+
+_WEIGHTS = {
+    "Thin": QFont.Thin, "ExtraLight": QFont.ExtraLight, "Light": QFont.Light, "Normal": QFont.Normal,
+    "Medium": QFont.Medium, "SemiBold": QFont.DemiBold, "DemiBold": QFont.DemiBold, "Bold": QFont.Bold,
+    "ExtraBold": QFont.ExtraBold, "Black": QFont.Black, "Heavy": QFont.Black,
+}
+_STRETCH = {
+    "UltraCondensed": QFont.UltraCondensed, "ExtraCondensed": QFont.ExtraCondensed, "Condensed": QFont.Condensed,
+    "SemiCondensed": QFont.SemiCondensed, "Normal": QFont.Unstretched, "SemiExpanded": QFont.SemiExpanded,
+    "Expanded": QFont.Expanded, "ExtraExpanded": QFont.ExtraExpanded, "UltraExpanded": QFont.UltraExpanded,
+}
 
 
-def wrap(text: str, fm: QFontMetricsF, width: float) -> list[str]:
-    lines: list[str] = []
-    for paragraph in text.split("\n"):
-        line = ""
-        for word in paragraph.split():
-            trial = f"{line} {word}" if line else word
-            if fm.horizontalAdvance(trial) <= width or not line:
-                line = trial
-            else:
-                lines.append(line)
-                line = word
-        lines.append(line)
-    return lines
+def make_font(style: TextStyle, px: float, weight: str = "", italic: str = "") -> QFont:
+    font = QFont(style.family)
+    font.setPixelSize(max(1, int(px)))
+    font.setWeight(_WEIGHTS.get(weight or style.weight, QFont.Normal))
+    st = italic or style.style
+    if st == "Italic":
+        font.setStyle(QFont.StyleItalic)
+    elif st == "Oblique":
+        font.setStyle(QFont.StyleOblique)
+    font.setStretch(_STRETCH.get(style.stretch, QFont.Unstretched))
+    return font
 
 
-def fit_font(text: str, family: str, bold: bool, italic: bool, rect: QRectF, max_pt: float, min_pt: float, spacing: float):
-    """Largest font (<= max) whose wrapped text fits the box. Returns (font, lines, line_height)."""
-    size = max_pt
+# ---------------------------------------------------------------- text layout
+
+
+@dataclass
+class Word:
+    text: str
+    woc: bool = False
+    highlight: bool = False
+    small: bool = False  # verse number
+
+
+_NUM = re.compile(r"^\x02(\d+)\x03$")
+
+
+def tokenize(text: str, highlight: str = "") -> list[Word]:
+    """Split text into words, tracking words-of-Christ markers and the highlighted phrase."""
+    plain_chars: list[str] = []
+    woc_flags: list[bool] = []
+    woc = False
+    for ch in text:
+        if ch == WOC_OPEN:
+            woc = True
+            continue
+        if ch == WOC_CLOSE:
+            woc = False
+            continue
+        plain_chars.append(ch)
+        woc_flags.append(woc)
+    plain = "".join(plain_chars)
+    hl = [False] * len(plain)
+    phrase = highlight.strip().lower()
+    if phrase:
+        low = plain.lower()
+        start = low.find(phrase)
+        while start >= 0:
+            for i in range(start, start + len(phrase)):
+                hl[i] = True
+            start = low.find(phrase, start + len(phrase))
+    words = []
+    for m in re.finditer(r"\S+", plain):
+        a, b = m.span()
+        token = m.group()
+        num = _NUM.match(token)
+        if num:
+            words.append(Word(num.group(1), small=True))
+            continue
+        words.append(Word(token, woc=any(woc_flags[a:b]), highlight=any(hl[a:b])))
+    return words
+
+
+def number_token(n: int) -> str:
+    """Marker for a small verse number inside slide text."""
+    return f"\x02{n}\x03"
+
+
+@dataclass
+class Line:
+    words: list[tuple[Word, QFont, float]]  # word, font, width
+    width: float
+
+
+class Layout:
+    def __init__(self, words: list[Word], style: TextStyle, theme: Theme, px: float):
+        self.base = make_font(style, px)
+        self.woc_font = make_font(style, px, theme.woc_weight, theme.woc_style)
+        self.small = make_font(style, px * 0.55)
+        self.fm = QFontMetricsF(self.base)
+        self.space = self.fm.horizontalAdvance(" ")
+        self.words = words
+        self.px = px
+
+    def font_for(self, w: Word) -> QFont:
+        if w.small:
+            return self.small
+        return self.woc_font if w.woc else self.base
+
+    def wrap(self, width: float) -> list[Line]:
+        lines: list[Line] = []
+        cur: list[tuple[Word, QFont, float]] = []
+        cur_w = 0.0
+        for w in self.words:
+            font = self.font_for(w)
+            ww = QFontMetricsF(font).horizontalAdvance(w.text)
+            add = ww + (self.space if cur else 0)
+            if cur and cur_w + add > width:
+                lines.append(Line(cur, cur_w))
+                cur, cur_w = [], 0.0
+                add = ww
+            cur.append((w, font, ww))
+            cur_w += add
+        if cur:
+            lines.append(Line(cur, cur_w))
+        return lines
+
+
+def fit_layout(words: list[Word], style: TextStyle, theme: Theme, rect: QRectF, max_px: float, min_px: float, spacing: float):
+    size = max_px
     while True:
-        font = QFont(family)
-        font.setPixelSize(max(1, int(size)))
-        font.setBold(bold)
-        font.setItalic(italic)
-        fm = QFontMetricsF(font)
-        lines = wrap(text, fm, rect.width())
-        line_h = fm.height() * spacing
-        if (len(lines) * line_h <= rect.height() and all(fm.horizontalAdvance(l) <= rect.width() for l in lines)) or size <= min_pt:
-            return font, lines, line_h
-        size = max(min_pt, size * 0.94)
+        layout = Layout(words, style, theme, size)
+        lines = layout.wrap(rect.width())
+        line_h = layout.fm.height() * spacing
+        fits = len(lines) * line_h <= rect.height() and all(l.width <= rect.width() + 0.5 for l in lines)
+        if fits or size <= min_px:
+            return layout, lines, line_h
+        size = max(min_px, size * 0.94)
+
+
+def _decorate(path: QPainterPath, decoration: str, x: float, baseline: float, width: float, fm: QFontMetricsF) -> None:
+    if decoration == "Underline":
+        path.addRect(QRectF(x, baseline + fm.underlinePos(), width, max(1.0, fm.lineWidth())))
+    elif decoration == "Strikethrough":
+        path.addRect(QRectF(x, baseline - fm.strikeOutPos(), width, max(1.0, fm.lineWidth())))
+    elif decoration == "Overline":
+        path.addRect(QRectF(x, baseline - fm.overlinePos(), width, max(1.0, fm.lineWidth())))
 
 
 def draw_text_block(
     p: QPainter,
     text: str,
     rect: QRectF,
+    style: TextStyle,
+    theme: Theme,
+    scale: float,
     *,
-    family: str,
-    color: str,
-    max_px: float,
-    min_px: float,
-    bold: bool,
-    italic: bool,
-    align: str,
-    valign: str,
-    spacing: float,
-    outline: float,
-    outline_color: str,
-    shadow: float,
-    shadow_color: str,
+    max_px: float | None = None,
+    min_px: float | None = None,
+    align: str | None = None,
+    valign: str | None = None,
+    spacing: float = 1.0,
+    highlight: str = "",
+    highlight_color: str = "",
+    color: str | None = None,
 ) -> None:
     if not text.strip() or rect.width() < 4 or rect.height() < 4:
         return
-    font, lines, line_h = fit_font(text, family, bold, italic, rect, max_px, min_px, spacing)
-    fm = QFontMetricsF(font)
+    words = tokenize(text, highlight)
+    if not words:
+        return
+    max_px = max_px if max_px is not None else style.max_size * PT_TO_PX * scale
+    min_px = min_px if min_px is not None else max(6.0, theme.verse_min_size * scale)
+    layout, lines, line_h = fit_layout(words, style, theme, rect, max_px, min(min_px, max_px), spacing)
+    fm = layout.fm
+    align = align or style.align
+    valign = valign or style.valign
     total = len(lines) * line_h
-    if valign == "top":
+    if valign == "top" or total > rect.height():
         y = rect.top()
     elif valign == "bottom":
         y = rect.bottom() - total
     else:
         y = rect.top() + (rect.height() - total) / 2
-    y = max(y, rect.top()) if total <= rect.height() else rect.top()
-    path = QPainterPath()
+
+    normal, woc_path, small_path = QPainterPath(), QPainterPath(), QPainterPath()
+    marks: list[QRectF] = []
     for i, line in enumerate(lines):
-        width = fm.horizontalAdvance(line)
-        if align == "left" or (align == "justify" and i == len(lines) - 1):
-            x = rect.left()
-        elif align == "right":
-            x = rect.right() - width
-        elif align == "justify" and len(line.split()) > 1:
-            words = line.split()
-            gap = (rect.width() - sum(fm.horizontalAdvance(w) for w in words)) / (len(words) - 1)
-            x = rect.left()
-            for w in words:
-                path.addText(QPointF(x, y + fm.ascent() + (line_h - fm.height()) / 2), font, w)
-                x += fm.horizontalAdvance(w) + gap
-            y += line_h
-            continue
+        gap = layout.space
+        if align == "right":
+            x = rect.right() - line.width
+        elif align == "center":
+            x = rect.left() + (rect.width() - line.width) / 2
         else:
-            x = rect.left() + (rect.width() - width) / 2
-        path.addText(QPointF(x, y + fm.ascent() + (line_h - fm.height()) / 2), font, line)
+            x = rect.left()
+            if align == "justify" and i < len(lines) - 1 and len(line.words) > 1:
+                gap = layout.space + (rect.width() - line.width) / (len(line.words) - 1)
+        baseline = y + fm.ascent() + (line_h - fm.height()) / 2
+        for j, (w, font, ww) in enumerate(line.words):
+            target = small_path if w.small else (woc_path if w.woc else normal)
+            by = baseline - (fm.ascent() * 0.35 if w.small else 0)
+            target.addText(QPointF(x, by), font, w.text)
+            deco = theme.woc_decoration if w.woc and theme.woc_decoration != "None" else style.decoration
+            if deco != "None" and not w.small:
+                span = ww + (gap if j < len(line.words) - 1 else 0)
+                _decorate(target, deco, x, baseline, span, QFontMetricsF(font))
+            if w.highlight:
+                marks.append(QRectF(x - gap * 0.15, y + (line_h - fm.height()) / 2, ww + gap * 0.3, fm.height()))
+            x += ww + gap
         y += line_h
+
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    p.setClipRect(rect.adjusted(-max_px, -max_px, max_px, max_px))
-    if shadow > 0:
-        p.fillPath(path.translated(shadow, shadow), qcolor(shadow_color))
-    if outline > 0:
-        pen = QPen(qcolor(outline_color), outline * 2)
+    if marks and highlight_color:
+        p.setPen(Qt.NoPen)
+        p.setBrush(qcolor(highlight_color))
+        for r in marks:
+            p.drawRoundedRect(r, r.height() * 0.12, r.height() * 0.12)
+    paths = [(normal, color or style.color), (woc_path, theme.woc_color), (small_path, color or style.color)]
+    everything = QPainterPath()
+    for path, _ in paths:
+        everything.addPath(path)
+    if style.glow_radius > 0:
+        glow = qcolor(style.glow_color)
+        radius = style.glow_radius * scale
+        steps = 4
+        for k in range(steps, 0, -1):
+            c = QColor(glow)
+            c.setAlphaF(glow.alphaF() * 0.22)
+            pen = QPen(c, radius * 2 * k / steps)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.strokePath(everything, pen)
+    if style.shadow_depth > 0:
+        a = math.radians(style.shadow_angle)
+        d = style.shadow_depth * scale
+        p.fillPath(everything.translated(math.cos(a) * d, -math.sin(a) * d), qcolor(style.shadow_color))
+    if style.outline > 0:
+        pen = QPen(qcolor(style.outline_color), style.outline * scale * 2)
         pen.setJoinStyle(Qt.RoundJoin)
-        p.strokePath(path, pen)
-    p.fillPath(path, qcolor(color))
+        p.strokePath(everything, pen)
+    for path, c in paths:
+        if not path.isEmpty():
+            p.fillPath(path, qcolor(c))
     p.restore()
 
 
 # ---------------------------------------------------------------- slide
 
 
-def _part_text(part: SlidePart, theme: Theme) -> str:
-    if len(part.verses) > 1 and theme.verse_numbers:
-        return " ".join(f"{_superscript(v)}{t}" for _, v, t in part.verses)
+def part_text(part: SlidePart, numbers: bool) -> str:
+    if part.page_text is not None:
+        return part.page_text
     if len(part.verses) > 1:
-        return " ".join(t for _, _, t in part.verses)
+        return " ".join((number_token(v) + " " if numbers else "") + t for _, v, t in part.verses)
     return part.text
 
 
-_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
-
-
-def _superscript(n: int) -> str:
-    return str(n).translate(_SUP) + " "
-
-
-def draw_slide(p: QPainter, rect: QRectF, slide: Slide | None, theme: Theme, background: bool = True) -> None:
-    """Draw the slide. With ``slide=None`` only the background is drawn (hidden)."""
+def draw_slide(
+    p: QPainter,
+    rect: QRectF,
+    slide: Slide | None,
+    theme: Theme,
+    background: bool = True,
+    t: float = 0.0,
+    video_frame: QImage | None = None,
+) -> None:
+    """Draw the slide. With ``slide=None`` only the background is drawn (hidden).
+    ``background=False`` draws text only (over a video or for keying)."""
     p.save()
     p.translate(rect.topLeft())
     full = QRectF(0, 0, rect.width(), rect.height())
     if background:
-        draw_background(p, full, theme)
+        draw_background(p, full, theme, t, video_frame)
     if slide is None or not slide.parts:
         p.restore()
         return
@@ -212,39 +461,32 @@ def draw_slide(p: QPainter, rect: QRectF, slide: Slide | None, theme: Theme, bac
     w, h = rect.width(), rect.height()
     ref_rect = box_rect(theme.reference_box, w, h)
     verse_rect = box_rect(theme.verse_box, w, h)
-    ref_family = theme.ref_font_family or theme.font_family
-    common = dict(
-        outline=theme.outline * scale,
-        outline_color=theme.outline_color,
-        shadow=theme.shadow * scale,
-        shadow_color=theme.shadow_color,
-    )
+    hl = slide.highlight
+    hl_color = slide.highlight_color
     parts = slide.parts
     n = len(parts)
+    show_ref = theme.reference_position != REF_HIDDEN and not slide.merge_reference
+
     if n == 1:
-        if theme.reference_position != REF_HIDDEN:
-            draw_text_block(
-                p, parts[0].label, ref_rect, family=ref_family, color=theme.ref_color,
-                max_px=theme.ref_max_size * scale * 1.33, min_px=10 * scale, bold=theme.ref_bold,
-                italic=theme.ref_italic, align=theme.ref_align, valign="middle", spacing=1.0, **common,
-            )
+        part = parts[0]
+        if show_ref:
+            draw_text_block(p, part.label, ref_rect, theme.reference, theme, scale, min_px=10 * scale)
+        body = part_text(part, theme.verse_numbers)
+        target = verse_rect
+        if slide.merge_reference:
+            body = f"{part.label}  {body}"
+            target = verse_rect.united(ref_rect) if theme.reference_position != REF_HIDDEN else verse_rect
         draw_text_block(
-            p, _part_text(parts[0], theme), verse_rect, family=theme.font_family, color=theme.verse_color,
-            max_px=theme.verse_max_size * scale * 1.33, min_px=theme.verse_min_size * scale,
-            bold=theme.verse_bold, italic=theme.verse_italic, align=theme.verse_align,
-            valign=theme.verse_valign, spacing=theme.line_spacing, **common,
+            p, body, target, theme.verse, theme, scale, spacing=theme.line_spacing,
+            highlight=hl, highlight_color=hl_color,
         )
+        _draw_footer(p, slide, theme, scale, w, h)
         p.restore()
         return
 
-    # Parallel versions: each gets its own label + text cell, sharing one font size
-    # cap so they look balanced. The reference box shows the passage once.
-    if theme.reference_position != REF_HIDDEN:
-        draw_text_block(
-            p, slide.reference_text, ref_rect, family=ref_family, color=theme.ref_color,
-            max_px=theme.ref_max_size * scale * 1.33, min_px=10 * scale, bold=theme.ref_bold,
-            italic=theme.ref_italic, align=theme.ref_align, valign="middle", spacing=1.0, **common,
-        )
+    # Parallel versions: each gets a version label and its own text cell.
+    if show_ref:
+        draw_text_block(p, slide.reference_text, ref_rect, theme.reference, theme, scale, min_px=10 * scale)
     gap = 0.02 * (w if theme.parallel_columns else h)
     for i, part in enumerate(parts):
         if theme.parallel_columns:
@@ -254,27 +496,46 @@ def draw_slide(p: QPainter, rect: QRectF, slide: Slide | None, theme: Theme, bac
             ch = (verse_rect.height() - gap * (n - 1)) / n
             cell = QRectF(verse_rect.left(), verse_rect.top() + i * (ch + gap), verse_rect.width(), ch)
         label_h = min(cell.height() * 0.22, 50 * scale)
+        label_align = theme.verse.align if theme.verse.align != "justify" else "left"
+        label = part.label if slide.book_per_version else part.version
         draw_text_block(
-            p, part.version, QRectF(cell.left(), cell.top(), cell.width(), label_h), family=ref_family,
-            color=theme.ref_color, max_px=label_h * 0.8, min_px=8 * scale, bold=True, italic=False,
-            align=theme.verse_align if theme.verse_align != "justify" else "left", valign="middle", spacing=1.0, **common,
+            p, label, QRectF(cell.left(), cell.top(), cell.width(), label_h), theme.reference, theme, scale,
+            max_px=label_h * 0.8, min_px=8 * scale, align=label_align, valign="middle",
         )
         draw_text_block(
-            p, _part_text(part, theme), QRectF(cell.left(), cell.top() + label_h, cell.width(), cell.height() - label_h),
-            family=theme.font_family, color=theme.verse_color,
-            max_px=theme.verse_max_size * scale * 1.33 / max(1.0, n * 0.75), min_px=theme.verse_min_size * scale * 0.7,
-            bold=theme.verse_bold, italic=theme.verse_italic, align=theme.verse_align, valign="top",
-            spacing=theme.line_spacing, **common,
+            p, part_text(part, theme.verse_numbers), QRectF(cell.left(), cell.top() + label_h, cell.width(), cell.height() - label_h),
+            theme.verse, theme, scale, max_px=theme.verse.max_size * PT_TO_PX * scale / max(1.0, n * 0.75),
+            min_px=theme.verse_min_size * scale * 0.7, valign="top" if theme.parallel_columns else None,
+            spacing=theme.line_spacing, highlight=hl, highlight_color=hl_color,
         )
+    _draw_footer(p, slide, theme, scale, w, h)
     p.restore()
 
 
-def render_image(slide: Slide | None, theme: Theme, width: int = 1920, height: int = 1080) -> QImage:
+def _draw_footer(p: QPainter, slide: Slide, theme: Theme, scale: float, w: float, h: float) -> None:
+    """Copyright notice / page indicator along the bottom edge."""
+    if not slide.footer:
+        return
+    rect = QRectF(w * 0.03, h * 0.955, w * 0.94, h * 0.04)
+    style = TextStyle(
+        family=theme.verse.family, max_size=16, color=theme.verse.color, align="center", valign="middle",
+        shadow_depth=1.5, shadow_color="#99000000",
+    )
+    draw_text_block(p, slide.footer, rect, style, theme, scale, min_px=6 * scale)
+
+
+def render_image(
+    slide: Slide | None, theme: Theme, width: int = 1920, height: int = 1080,
+    background: bool = True, t: float = 0.0, video_frame: QImage | None = None,
+) -> QImage:
     img = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.TextAntialiasing)
-    draw_slide(p, QRectF(0, 0, width, height), slide, theme)
+    draw_slide(p, QRectF(0, 0, width, height), slide, theme, background, t, video_frame)
     p.end()
     return img
+
+
+__all__ = ["BG_VIDEO", "draw_background", "draw_slide", "render_image", "tokenize", "number_token", "qcolor", "BG_TRANSPARENT"]

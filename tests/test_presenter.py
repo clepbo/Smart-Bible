@@ -1,6 +1,7 @@
 """Tests for the built-in presenter: slides, stepping, freeze, lists, word search, themes, data output."""
 
 import json
+from dataclasses import replace
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -28,7 +29,7 @@ def presenter(library):
 def test_show_single_verse(presenter):
     slide = presenter.show(parse("john 3 16"))
     assert slide.ref.display() == "John 3:16"
-    assert slide.parts[0].label == "John 3:16 KJV"
+    assert slide.parts[0].label == "John 3:16 (KJV)"
     assert slide.parts[0].text.startswith("For God so loved the world")
     assert presenter.history[-1].display() == "John 3:16"
 
@@ -193,11 +194,12 @@ def test_word_search_ignores_accents(library):
 def test_themes_roundtrip_and_store(tmp_path):
     store = ThemeStore(tmp_path)
     assert "Lower Third" in store.names() and len(builtin_themes()) == len(store.names())
-    custom = store.get("Royal Purple").copy(name="Youth Night", verse_max_size=60)
+    base = store.get("Royal Purple")
+    custom = base.copy(name="Youth Night", verse=replace(base.verse, max_size=60))
     store.save(custom)
     again = ThemeStore(tmp_path)
     t = again.get("Youth Night")
-    assert t.verse_max_size == 60 and t.verse_box.width == custom.verse_box.width
+    assert t.verse.max_size == 60 and t.verse_box.width == custom.verse_box.width
     assert again.delete("Youth Night") and "Youth Night" not in again.names()
     (tmp_path / "broken.json").write_text("{not json")
     assert ThemeStore(tmp_path).errors
@@ -215,3 +217,27 @@ def test_data_output(tmp_path, presenter):
     assert (tmp_path / "text.txt").read_text(encoding="utf-8") == "Jesus wept."
     hidden = ET.fromstring(slide_xml(None))
     assert hidden.find("Slide").get("live") == "false"
+
+
+def test_wildcards_off_and_words_of_christ(library):
+    ws = WordSearch(library.get("KJV"))
+    on = ws.search("m?thus?lah", WordSearchOptions())[1]
+    off = ws.search("m?thus?lah", WordSearchOptions(wildcards=False))[1]
+    assert on > 0 and off == 0
+    from smartbible.bible import WOC_OPEN, Bible, Library
+
+    lib = Library([])
+    lib.bibles["RL"] = Bible("RL", "Red letter", {43011025: f"Jesus said, {WOC_OPEN}I am the resurrection\ue001."}, license="Public domain")
+    p = Presenter(lib, ["RL"])
+    assert WOC_OPEN in p.show(parse("john 11 25")).parts[0].text
+    p.aspect.words_of_christ = False
+    p.refresh()
+    assert WOC_OPEN not in p.live.parts[0].text
+    p.aspect.copyright_notice = True
+    p.refresh()
+    assert p.live.footer == "Red letter — Public domain"
+
+
+def test_theme_from_v02_file_is_upgraded():
+    t = Theme.from_dict({"name": "Old", "verse_max_size": 50, "font_family": "Arial"})
+    assert t.verse.max_size == 50 and t.verse.family == "Arial"

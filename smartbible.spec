@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
-datas = [("data/bibles", "data/bibles"), ("data/famous.json", "data")]
+datas = [("data/bibles", "data/bibles"), ("data/famous.json", "data"), ("data/topics.json", "data")]
 for optional in ("data/index", "data/models"):
     if Path(optional).exists():
         datas.append((optional, optional))
@@ -15,7 +15,7 @@ for package in ("fastembed", "onnxruntime", "tokenizers"):
     datas += d
     binaries += b
     hiddenimports += h
-hiddenimports += ["pywinauto", "comtypes", "comtypes.stream"]
+hiddenimports += ["pywinauto", "comtypes", "comtypes.stream", "PySide6.QtMultimedia", "PySide6.QtNetwork"]
 
 a = Analysis(
     ["smartbible_app.py"],

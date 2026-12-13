@@ -4,6 +4,7 @@
 opening a window and writes the results to report.json (used by CI).
 """
 
+import importlib
 import json
 import sys
 
@@ -41,6 +42,13 @@ def self_test(report_path: str) -> int:
         image = render_image(presenter.live, builtin_themes()[1], 640, 360)
         report["presenter"] = presenter.live.ref.display()
         presenter_ok = report["presenter"] == "1 Corinthians 13:5" and not image.isNull()
+        # The interface and AutoPlay's topical list are bundled.
+        importlib.import_module("smartbible.gui.window")
+        from smartbible.engine import app_root
+
+        topics = json.loads((app_root() / "data" / "topics.json").read_text(encoding="utf-8"))["topics"]
+        report["topics"] = len(topics)
+        presenter_ok = presenter_ok and len(topics) > 20
         del app
     except Exception as exc:  # report, don't crash
         report["presenter"] = f"error: {exc}"

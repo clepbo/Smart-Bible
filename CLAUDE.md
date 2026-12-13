@@ -50,28 +50,43 @@ and get the accurate scripture reference + text, then project it in one click, l
 - `smartbible/ai.py`: Claude resolver (structured JSON output, refusal fallbacks, offline back-off).
 - `smartbible/bibleshow.py`: keyboard driver via pywinauto. BibleShow keys (from its manual): F5 focus
   reference box, Enter view, Ctrl+Shift+F10 show, Ctrl+Shift+F8 hide, Ctrl+Shift+Down/Up next/prev.
-- `smartbible/ui.py`: main window. `smartbible_app.py --self-test out.json` is the headless CI check.
+- `smartbible/gui/`: the desktop interface (BibleShow-style dock panels). `ui.py` re-exports `MainWindow`/`main`.
+  `smartbible_app.py --self-test out.json` is the headless CI check.
 
-## Built-in presenter (v0.2, standalone mode C)
-The user asked to recreate BibleShow's functionality inside Smart Bible. Built clean-room from
-BibleShow's published manual (feature list only). BibleShow's licence forbids reverse engineering,
-and its themes, pictures and Bible modules are copyrighted, so none of its code, assets or text
-is used. Only its plain-text list files (.prg/.vls/.pls) can be imported, for migration.
-- `presenter.py` (Qt-free): selected vs live slide, verses per slide, step across chapters, freeze, parallel versions.
-- `lists.py`: program / auto-play lists (JSON `.sbprogram` / `.sbautoplay`, BibleShow .prg/.vls import), auto-play timing.
-- `wordsearch.py`: exact search with `? * <abc abc>` wildcards, book range, accent folding.
-- `themes.py`: Theme dataclass (percent boxes, 1080p sizes), 10 built-ins, ThemeStore in %APPDATA%\SmartBible\themes.
-- `render.py`: QPainter slide renderer (shrink-to-fit, outline, shadow, parallel stacked/columns).
-- `display.py`: projector/stage windows (cross-fade), monitor widget, Windows global hotkeys (RegisterHotKey).
-- `dataout.py`: data.xml / reference.txt / text.txt (+ image.png from the UI) for vMix/OBS.
-- `ui_panels.py`: word search, browse, list panels, theme editor. `tests/test_ui.py` drives the window offscreen.
+## Built-in presenter (v0.2) and BibleShow-equivalent app (v0.3)
+The user asked to recreate BibleShow's functionality and adopt its interface layout. Built clean-room
+from BibleShow's published manual and screenshots (feature list and panel layout only). BibleShow's
+licence forbids reverse engineering, and its themes, pictures, skin, logo and Bible modules are
+copyrighted/encrypted, so none of its code, assets or text is used, and the app keeps the Smart Bible
+name. Only plain-text files can be imported for migration: .prg/.vls/.pls lists and .thm theme settings.
+- `presenter.py` (Qt-free): selected vs live slide, Aspect (verses per slide, join short / split long
+  into pages, merged reference, version suffix "(KJV)", abbreviations, words of Christ, copyright footer),
+  stepping across chapters with a retrace trail, freeze, highlight, parallel versions, `mirror()`.
+- `bible.py`: words of Christ kept as U+E000/U+E001 markers (from Zefania red text); `plain()` strips them.
+  Bibles carry `license` and `source`.
+- `lists.py`: program / AutoPlay lists, BibleShow .prg/.vls import, timing. `data/topics.json`: own topical list.
+- `wordsearch.py`: exact search with `? * <abc abc>` wildcards (switchable), range, accent folding.
+- `themes.py`: Theme with TextStyle for reference/verse, backgrounds color/gradient/animation/picture/video/
+  transparent, enhancements, effects, border, band; 13 built-ins; `import_thm()` for BibleShow .thm.
+- `render.py`: QPainter renderer (shrink-to-fit, outline, shadow angle, glow, decorations, highlights, woc).
+- `display.py`: Compositor per output (moving backgrounds, video via QtMultimedia, 19 transitions,
+  AutoPlay progress line), DisplayWindow, MonitorWidget, NdiOutput, Windows global hotkeys.
+- `ndi.py`: NDI sender via ctypes on the NDI runtime DLL (optional; absent = feature reports why).
+- `config.py`: Settings with 4 DisplayConfigs (source bible/mirror, versions, theme, window/screen/custom area,
+  NDI, data), Aspect, AutoPlayConfig, preferences; `PROFILE` selects settings-N.json; migrates v0.2 keys.
+- `gui/window.py` (MainWindow, keys, AutoPlay engine, BibleShow-style show/freeze flow, connected instances),
+  `gui/panels.py` (Reference, Browser, Control, Monitor, Program, Search, History, AutoPlay, Smart search),
+  `gui/options.py` (Themes, Configure, Preferences, Bibles), `gui/outputs.py` (4 displays),
+  `gui/link.py` (QLocalServer per profile, follower client, shortcuts, Run key), `gui/common.py` (skins).
+- Presenting model (as in BibleShow): viewing selects; while live and not frozen, viewing goes on screen.
 - Output setting: `display` (default), `bibleshow` (old driver), `clipboard`.
-- Not done yet: NDI output, video backgrounds, multiple app instances, words-of-Christ styling.
 - Quality: `python scripts/eval_search.py` (tests/eval_queries.py). Keep top-5 at 100% when changing ranking.
 
 ## Not verified yet / next ideas
 - The BibleShow driver has not been tried against a real BibleShow install (built from its manual).
-  The Settings "Test with John 3:16" button exists for on-site calibration.
-- The presenter's projector windows, fades and global hotkeys have only been tested headless
-  (offscreen Qt on Linux); check them on the church PC with a real second screen.
-- Ideas: NDI output, video backgrounds, words-of-Christ styling.
+  The "Test with John 3:16" button (Configure → Display → BibleShow settings) button exists for on-site calibration.
+- Only tested headless (offscreen Qt on Linux): real screens/projector windows, global hotkeys,
+  NDI (no runtime here), video backgrounds (no codecs here), desktop shortcut and start-with-Windows.
+  Check them on the church PC.
+- Not done: online download of Bibles/themes (BibleShow's catalogue is theirs), interface translations,
+  NDI as a background source, update notification.

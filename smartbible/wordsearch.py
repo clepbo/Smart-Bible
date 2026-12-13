@@ -33,6 +33,7 @@ class WordSearchOptions:
     whole_words: bool = False
     match_case: bool = False
     ignore_accents: bool = True
+    wildcards: bool = True  # ? * < > have their special meaning
     book_from: int = 1
     book_to: int = 66
 
@@ -45,6 +46,11 @@ def compile_pattern(query: str, options: WordSearchOptions) -> re.Pattern | None
         query = fold(query)
     pattern = ""
     gap = False  # a lone "*" between words: anything may come between them
+    if not options.wildcards:
+        rx = r"\W+".join(re.escape(t) for t in query.split())
+        if options.whole_words:
+            rx = r"\b" + rx + r"\b"
+        return re.compile(rx, 0 if options.match_case else re.IGNORECASE)
     for token in query.split():
         if token == "*":
             gap = True
