@@ -23,6 +23,17 @@ from pathlib import Path
 from . import books
 
 
+# Words of Christ are kept inside the verse text between these private-use
+# characters (from red-letter Zefania files). Use plain() to remove them.
+WOC_OPEN = "\ue000"
+WOC_CLOSE = "\ue001"
+
+
+def plain(text: str) -> str:
+    """Verse text without words-of-Christ markers."""
+    return text.replace(WOC_OPEN, "").replace(WOC_CLOSE, "")
+
+
 def verse_key(book: int, chapter: int, verse: int) -> int:
     return book * 1_000_000 + chapter * 1_000 + verse
 
@@ -36,6 +47,8 @@ class Bible:
     id: str
     name: str
     texts: dict[int, str] = field(default_factory=dict)
+    license: str = ""  # copyright notice / licence, shown when the Copyright option is on
+    source: str = ""  # file it was loaded from
 
     def __post_init__(self) -> None:
         self._finalize()
@@ -67,19 +80,20 @@ class Bible:
 # ---------------------------------------------------------------- loading
 
 
-def _from_rows(bible_id: str, name: str, rows) -> Bible:
+def _from_rows(bible_id: str, name: str, rows, license: str = "") -> Bible:
     texts: dict[int, str] = {}
     for b, c, v, t in rows:
         t = clean_text(str(t))
         if t:
             texts[verse_key(int(b), int(c), int(v))] = t
-    return Bible(bible_id, name, texts)
+    return Bible(bible_id, name, texts, license=license)
 
 
 def clean_text(text: str) -> str:
     text = text.replace("`", "'").replace("¶", "")
     text = re.sub(r"<[^>]+>", "", text)  # stray markup
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.replace(WOC_OPEN + " ", " " + WOC_OPEN).replace(" " + WOC_CLOSE, WOC_CLOSE + " ").strip()
 
 
 def _book_number(value: str) -> int:
@@ -99,7 +113,7 @@ def load_json(path: Path) -> Bible:
     data = json.loads(raw.decode("utf-8-sig"))
     stem = path.name.split(".")[0]
     if "verses" in data:
-        return _from_rows(data.get("id", stem), data.get("name", stem), data["verses"])
+        return _from_rows(data.get("id", stem), data.get("name", stem), data["verses"], data.get("license") or data.get("copyright", ""))
     if "books" in data:  # scrollmapper-style nested JSON
         rows = []
         for i, book in enumerate(data["books"], start=1):
@@ -136,8 +150,34 @@ def load_zefania(path: Path) -> Bible:
         for chapter in book.iter("CHAPTER"):
             c = int(chapter.get("cnumber"))
             for vers in chapter.iter("VERS"):
-                rows.append((b, c, int(vers.get("vnumber")), "".join(vers.itertext())))
+                rows.append((b, c, int(vers.get("vnumber")), _zefania_text(vers)))
     return _from_rows(path.stem, name, rows)
+
+
+_RED = re.compile(r"color\s*:\s*(red|#f00\b|#ff0000|#c00\b|#cc0000|#e00|#ee0000)", re.I)
+
+
+def _is_red(el) -> bool:
+    if el.tag in ("STYLE", "style"):
+        return bool(_RED.search(el.get("css", "") or el.get("fs", "") or ""))
+    return el.tag in ("WOC", "woc", "J", "j")
+
+
+def _zefania_text(el, red: bool = False) -> str:
+    """Verse text; words of Christ (red STYLE/WOC elements) wrapped in markers.
+    Notes, cross-references and Strong's numbers are dropped."""
+    inner_red = red or _is_red(el)
+    out = [el.text or ""]
+    for child in el:
+        if child.tag in ("NOTE", "note", "XREF", "xref"):
+            out.append(child.tail or "")
+            continue
+        out.append(_zefania_text(child, inner_red))
+        out.append(child.tail or "")
+    body = "".join(out)
+    if inner_red and not red and body.strip():
+        body = WOC_OPEN + body + WOC_CLOSE
+    return body
 
 
 def load_file(path: Path) -> Bible:
@@ -172,6 +212,7 @@ class Library:
                 except Exception as exc:  # malformed user file must not crash the app
                     self.errors.append(f"{path.name}: {exc}")
                     continue
+                bible.source = str(path)
                 self.bibles[bible.id] = bible
 
     def ids(self) -> list[str]:
